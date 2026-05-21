@@ -1,0 +1,78 @@
+name: dokubase
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: dokubase-db
+    environment:
+      POSTGRES_USER: ${DOKUBASE_DB_USER:-dokubase}
+      POSTGRES_PASSWORD: ${DOKUBASE_DB_PASSWORD:-dokubase}
+      POSTGRES_DB: ${DOKUBASE_DB_NAME:-dokubase}
+    ports:
+      - "5433:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-pgvector.sql:/docker-entrypoint-initdb.d/01_extensions.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dokubase -d dokubase"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: dokubase-redis
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.python
+    container_name: dokubase-api
+    command: ["uvicorn", "dokubase.api.app:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./dokubase:/app/dokubase
+      - ./migrations:/app/migrations
+      - ./alembic.ini:/app/alembic.ini
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.python
+    container_name: dokubase-worker
+    command: >
+      celery -A dokubase.worker.celery_app:celery_app worker
+      --loglevel=info --concurrency=2 -Q documents,webhooks
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./dokubase:/app/dokubase
+
+volumes:
+  db_data:
+  redis_data:
